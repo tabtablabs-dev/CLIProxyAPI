@@ -3,3 +3,5 @@ docs/*
 logs/*
 auths/*
 !auths/.gitkeep
+**/*.DS_Store
+AGENTS.md

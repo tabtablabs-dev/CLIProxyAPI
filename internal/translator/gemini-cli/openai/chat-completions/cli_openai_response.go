@@ -92,14 +92,15 @@ func ConvertCliResponseToOpenAI(_ context.Context, _ string, originalRequestRawJ
 		}
 	}
 
-	// Process the main content part of the response.
-	partsResult := gjson.GetBytes(rawJSON, "response.candidates.0.content.parts")
-	if partsResult.IsArray() {
-		partResults := partsResult.Array()
-		for i := 0; i < len(partResults); i++ {
-			partResult := partResults[i]
-			partTextResult := partResult.Get("text")
-			functionCallResult := partResult.Get("functionCall")
+    // Process the main content part of the response.
+    partsResult := gjson.GetBytes(rawJSON, "response.candidates.0.content.parts")
+    if partsResult.IsArray() {
+        partResults := partsResult.Array()
+        seenToolCall := false
+        for i := 0; i < len(partResults); i++ {
+            partResult := partResults[i]
+            partTextResult := partResult.Get("text")
+            functionCallResult := partResult.Get("functionCall")
 
 			if partTextResult.Exists() {
 				// Handle text content, distinguishing between regular content and reasoning/thoughts.
@@ -109,25 +110,36 @@ func ConvertCliResponseToOpenAI(_ context.Context, _ string, originalRequestRawJ
 					template, _ = sjson.Set(template, "choices.0.delta.content", partTextResult.String())
 				}
 				template, _ = sjson.Set(template, "choices.0.delta.role", "assistant")
-			} else if functionCallResult.Exists() {
-				// Handle function call content.
-				toolCallsResult := gjson.Get(template, "choices.0.delta.tool_calls")
-				if !toolCallsResult.Exists() || !toolCallsResult.IsArray() {
-					template, _ = sjson.SetRaw(template, "choices.0.delta.tool_calls", `[]`)
-				}
+            } else if functionCallResult.Exists() {
+                // Handle function call content.
+                toolCallsResult := gjson.Get(template, "choices.0.delta.tool_calls")
+                if !toolCallsResult.Exists() || !toolCallsResult.IsArray() {
+                    template, _ = sjson.SetRaw(template, "choices.0.delta.tool_calls", `[]`)
+                }
 
-				functionCallTemplate := `{"id": "","type": "function","function": {"name": "","arguments": ""}}`
-				fcName := functionCallResult.Get("name").String()
-				functionCallTemplate, _ = sjson.Set(functionCallTemplate, "id", fmt.Sprintf("%s-%d", fcName, time.Now().UnixNano()))
-				functionCallTemplate, _ = sjson.Set(functionCallTemplate, "function.name", fcName)
-				if fcArgsResult := functionCallResult.Get("args"); fcArgsResult.Exists() {
-					functionCallTemplate, _ = sjson.Set(functionCallTemplate, "function.arguments", fcArgsResult.Raw)
-				}
-				template, _ = sjson.Set(template, "choices.0.delta.role", "assistant")
-				template, _ = sjson.SetRaw(template, "choices.0.delta.tool_calls.-1", functionCallTemplate)
-			}
-		}
-	}
+                functionCallTemplate := `{"id": "","type": "function","index": 0,"function": {"name": "","arguments": ""}}`
+                fcName := functionCallResult.Get("name").String()
+                functionCallTemplate, _ = sjson.Set(functionCallTemplate, "id", fmt.Sprintf("%s-%d", fcName, time.Now().UnixNano()))
+                functionCallTemplate, _ = sjson.Set(functionCallTemplate, "function.name", fcName)
+                if fcArgsResult := functionCallResult.Get("args"); fcArgsResult.Exists() {
+                    functionCallTemplate, _ = sjson.Set(functionCallTemplate, "function.arguments", fcArgsResult.Raw)
+                }
+                template, _ = sjson.Set(template, "choices.0.delta.role", "assistant")
+                // Set index to current length of tool_calls array
+                if l := gjson.Get(template, "choices.0.delta.tool_calls.#").Int(); l >= 0 {
+                    functionCallTemplate, _ = sjson.Set(functionCallTemplate, "index", l)
+                }
+                template, _ = sjson.SetRaw(template, "choices.0.delta.tool_calls.-1", functionCallTemplate)
+                seenToolCall = true
+            }
+        }
+
+        // If we emitted at least one tool call, signal OpenAI clients to run tools
+        if seenToolCall {
+            template, _ = sjson.Set(template, "choices.0.finish_reason", "tool_calls")
+            template, _ = sjson.Set(template, "choices.0.native_finish_reason", "tool_calls")
+        }
+    }
 
 	return []string{template}
 }
